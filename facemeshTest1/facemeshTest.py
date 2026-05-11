@@ -2,9 +2,10 @@ import cv2
 import mediapipe as mp
 import time
 import math
+import os
+import glob
 
 mp_face_mesh = mp.solutions.face_mesh
-mp_drawing = mp.solutions.drawing_utils
 
 face_mesh = mp_face_mesh.FaceMesh(
     static_image_mode=False,
@@ -12,115 +13,127 @@ face_mesh = mp_face_mesh.FaceMesh(
     refine_landmarks=True
 )
 
-cap = cv2.VideoCapture(0)
-
 # -----------------------------
-# 하품 감지용 상태 변수
+# 영상 폴더 경로 설정
 # -----------------------------
-MOUTH_OPEN_THRESHOLD = 0.30   # 입 벌어짐 비율 기준값 (조정 가능)
-YAWN_DURATION_SEC = 2.0       # 3초 이상 벌리면 하품
+VIDEO_FOLDER = "facevideo"
+VIDEO_EXTENSIONS = ["*.mp4", "*.avi", "*.mov", "*.mkv"]
 
-mouth_open_start_time = None
-yawn_count = 0
-yawn_counted = False
+MOUTH_OPEN_THRESHOLD = 0.30
+YAWN_DURATION_SEC = 2.0
 
 def get_distance(p1, p2):
     return math.sqrt((p1[0] - p2[0]) ** 2 + (p1[1] - p2[1]) ** 2)
 
-while cap.isOpened():
-    ret, frame = cap.read()
-    if not ret:
-        break
+def analyze_video(video_path):
+    """영상 한 개를 분석해서 하품 횟수 반환"""
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        print(f"[오류] 영상 열기 실패: {video_path}")
+        return 0
 
-    frame = cv2.flip(frame, 1)  # 좌우 반전(보기 편하게)
-    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    results = face_mesh.process(rgb)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    duration_sec = total_frames / fps
 
-    h, w, _ = frame.shape
+    yawn_count = 0
+    mouth_open_start_time = None
+    yawn_counted = False
 
-    mouth_ratio = 0.0
-    current_yawn_time = 0.0
+    frame_idx = 0
 
-    if results.multi_face_landmarks:
-        for face_landmarks in results.multi_face_landmarks:
-            # 메쉬 전체 표시
-            mp_drawing.draw_landmarks(
-                frame,
-                face_landmarks,
-                mp_face_mesh.FACEMESH_TESSELATION
-            )
+    while cap.isOpened():
+        ret, frame = cap.read()
+        if not ret:
+            break
 
-            # -----------------------------
-            # 입 랜드마크 추출
-            # -----------------------------
-            # 위/아래/좌/우 입 포인트
-            upper_lip = face_landmarks.landmark[13]
-            lower_lip = face_landmarks.landmark[14]
-            left_mouth = face_landmarks.landmark[61]
-            right_mouth = face_landmarks.landmark[291]
+        frame_idx += 1
+        current_time = frame_idx / fps  # 실제 영상 기준 시간(초)
 
-            upper_lip_pt = (int(upper_lip.x * w), int(upper_lip.y * h))
-            lower_lip_pt = (int(lower_lip.x * w), int(lower_lip.y * h))
-            left_mouth_pt = (int(left_mouth.x * w), int(left_mouth.y * h))
-            right_mouth_pt = (int(right_mouth.x * w), int(right_mouth.y * h))
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        results = face_mesh.process(rgb)
 
-            # 화면에 점 표시
-            cv2.circle(frame, upper_lip_pt, 3, (0, 255, 0), -1)
-            cv2.circle(frame, lower_lip_pt, 3, (0, 255, 0), -1)
-            cv2.circle(frame, left_mouth_pt, 3, (255, 0, 0), -1)
-            cv2.circle(frame, right_mouth_pt, 3, (255, 0, 0), -1)
+        h, w, _ = frame.shape
+        mouth_ratio = 0.0
 
-            # 입 세로 / 가로 길이 계산
-            mouth_height = get_distance(upper_lip_pt, lower_lip_pt)
-            mouth_width = get_distance(left_mouth_pt, right_mouth_pt)
+        if results.multi_face_landmarks:
+            for face_landmarks in results.multi_face_landmarks:
+                upper_lip = face_landmarks.landmark[13]
+                lower_lip = face_landmarks.landmark[14]
+                left_mouth = face_landmarks.landmark[61]
+                right_mouth = face_landmarks.landmark[291]
 
-            if mouth_width > 0:
-                mouth_ratio = mouth_height / mouth_width
+                upper_lip_pt = (int(upper_lip.x * w), int(upper_lip.y * h))
+                lower_lip_pt = (int(lower_lip.x * w), int(lower_lip.y * h))
+                left_mouth_pt = (int(left_mouth.x * w), int(left_mouth.y * h))
+                right_mouth_pt = (int(right_mouth.x * w), int(right_mouth.y * h))
 
-            # -----------------------------
-            # 하품 상태 판별
-            # -----------------------------
+                mouth_height = get_distance(upper_lip_pt, lower_lip_pt)
+                mouth_width = get_distance(left_mouth_pt, right_mouth_pt)
+
+                if mouth_width > 0:
+                    mouth_ratio = mouth_height / mouth_width
+
             if mouth_ratio > MOUTH_OPEN_THRESHOLD:
                 if mouth_open_start_time is None:
-                    mouth_open_start_time = time.time()
+                    mouth_open_start_time = current_time
 
-                current_yawn_time = time.time() - mouth_open_start_time
+                open_duration = current_time - mouth_open_start_time
 
-                # 2초 이상 입 벌림 지속 + 아직 카운트 안 했으면
-                if current_yawn_time >= YAWN_DURATION_SEC and not yawn_counted:
+                if open_duration >= YAWN_DURATION_SEC and not yawn_counted:
                     yawn_count += 1
                     yawn_counted = True
             else:
-                # 입 다물면 상태 초기화
                 mouth_open_start_time = None
                 yawn_counted = False
-                current_yawn_time = 0.0
+        else:
+            mouth_open_start_time = None
+            yawn_counted = False
 
-    else:
-        mouth_open_start_time = None
-        yawn_counted = False
+    cap.release()
+    return yawn_count, duration_sec
 
-    # -----------------------------
-    # 화면 출력
-    # -----------------------------
-    cv2.putText(frame, f"Mouth Ratio: {mouth_ratio:.2f}", (30, 40),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+def main():
+    video_files = []
+    for ext in VIDEO_EXTENSIONS:
+        pattern = os.path.join(VIDEO_FOLDER, ext)
+        video_files.extend(glob.glob(pattern))
 
-    cv2.putText(frame, f"Yawn Count: {yawn_count}", (30, 80),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+    video_files.sort()
 
-    if mouth_open_start_time is not None:
-        cv2.putText(frame, f"Open Time: {current_yawn_time:.1f}s", (30, 120),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
+    if not video_files:
+        print(f"[경고] '{VIDEO_FOLDER}' 폴더에 영상 파일이 없습니다.")
+        return
 
-    if current_yawn_time >= YAWN_DURATION_SEC:
-        cv2.putText(frame, "Yawning Detected!", (30, 160),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 3)
+    print(f"총 {len(video_files)}개 영상 분석 시작\n")
+    print("-" * 50)
 
-    cv2.imshow("FaceMesh Yawn Detection", frame)
+    results_summary = []
 
-    if cv2.waitKey(1) & 0xFF == 27:  # ESC 종료
-        break
+    for idx, video_path in enumerate(video_files, 1):
+        filename = os.path.basename(video_path)
+        print(f"[{idx}/{len(video_files)}] 분석 중: {filename}")
 
-cap.release()
-cv2.destroyAllWindows()
+        yawn_count, duration_sec = analyze_video(video_path)
+
+        results_summary.append({
+            "파일": filename,
+            "영상길이(초)": round(duration_sec, 1),
+            "하품횟수": yawn_count,
+        })
+
+        print(f"  → 영상 길이: {duration_sec:.1f}초 | 하품 횟수: {yawn_count}회")
+
+    print("\n" + "=" * 50)
+    print("[ 전체 분석 결과 요약 ]")
+    print("=" * 50)
+    total_yawns = sum(r["하품횟수"] for r in results_summary)
+    total_duration = sum(r["영상길이(초)"] for r in results_summary)
+
+    for r in results_summary:
+        print(f"{r['파일']:30s} | {r['영상길이(초)']:6.1f}초 | 하품 {r['하품횟수']:2d}회")
+
+    print("-" * 50)
+    print(f"{'전체 합계':30s} | {total_duration:6.1f}초 | 하품 {total_yawns:2d}회")
+if __name__ == "__main__":
+    main()
