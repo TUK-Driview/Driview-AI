@@ -38,6 +38,7 @@ def analyze_video(video_path: str) -> dict:
     duration_sec = total_frames / fps
 
     yawn_count = 0
+    yawn_timestamps = []
     mouth_open_start_time = None
     yawn_counted = False
     frame_idx = 0
@@ -82,6 +83,7 @@ def analyze_video(video_path: str) -> dict:
 
                 if open_duration >= YAWN_DURATION_SEC and not yawn_counted:
                     yawn_count += 1
+                    yawn_timestamps.append(round(current_time, 1))
                     yawn_counted = True
             else:
                 mouth_open_start_time = None
@@ -94,6 +96,7 @@ def analyze_video(video_path: str) -> dict:
 
     return {
         "yawn_count": yawn_count,
+        "yawn_timestamps": yawn_timestamps,
         "duration_sec": round(duration_sec, 1),
     }
 
@@ -119,6 +122,7 @@ async def analyze(file: UploadFile = File(...)):
         "filename": file.filename,
         "duration_sec": result["duration_sec"],
         "yawn_count": result["yawn_count"],
+        "yawn_timestamps": result["yawn_timestamps"],
     })
 
 
